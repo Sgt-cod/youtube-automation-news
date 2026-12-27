@@ -14,5 +14,17 @@
     "https://feeds.folha.uol.com.br/poder/rss091.xml"
   ],
   
-  "temas": []
+  "temas": [],
+
+  "cenas_visuais": {
+    "ativo": false,
+    "shorts": true,
+    "longos": true,
+    "legendas": true,
+    "normalizar_loudness": true,
+    "loudness_lufs": -14,
+    "exigir_dado_na_noticia": true,
+    "permitir_dados_seguidos": false,
+    "volume_musica": 0.06
+  }
 }
