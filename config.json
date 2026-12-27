@@ -17,7 +17,7 @@
   "temas": [],
 
   "cenas_visuais": {
-    "ativo": false,
+    "ativo": true,
     "shorts": true,
     "longos": true,
     "legendas": true,
