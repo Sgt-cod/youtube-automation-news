@@ -19,6 +19,15 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
+# Camada de cenas visuais (opcional; desligada por padrão no config.json)
+try:
+    import cenas_visuais
+    from cenas_visuais import montagem as cv_montagem, planejador as cv_planejador, tempos as cv_tempos
+    CV = cenas_visuais.carregar()
+except Exception as e:
+    print(f"⚠️ cenas_visuais indisponível: {e}")
+    CV = {'ativo': False}
+
 # Importar curadoria
 try:
     from telegram_curator_noticias import TelegramCuratorNoticias
@@ -70,6 +79,14 @@ FISH_API_KEY = os.environ.get('FISH_API_KEY')
 FISH_VOICE_ID = os.environ.get('FISH_VOICE_ID') or config.get('fish_voice_id')
 FISH_MODEL = os.environ.get('FISH_MODEL')   # opcional; sem valor, a API usa o modelo padrão
 FISH_SPEED = float(os.environ.get('FISH_SPEED', '1.0'))
+
+def cenas_ativas(formato):
+    return bool(CV.get('ativo') and CV.get('shorts' if formato == 'short' else 'longos'))
+
+
+def regras_roteiro_extra(formato):
+    return cv_planejador.REGRAS_ROTEIRO if cenas_ativas(formato) else ''
+
 
 def buscar_noticias(quantidade=1):
     """Busca notícias dos feeds RSS configurados"""
@@ -177,7 +194,7 @@ REGRAS IMPORTANTES:
 - NÃO mencione apresentador, elementos visuais ou "vamos para"
 - Texto corrido para narração
 - SEM formatação, asteriscos, marcadores ou emojis
-- TERMINE o segmento de forma conclusiva para esta notícia específica
+- TERMINE o segmento de forma conclusiva para esta notícia específica{regras_roteiro_extra('long')}
 
 Escreva APENAS o roteiro deste segmento."""
 
@@ -243,7 +260,7 @@ REGRAS:
 - Comece direto na notícia
 - NÃO mencione apresentador ou elementos visuais
 - Texto corrido para narração
-- SEM formatação, asteriscos, marcadores ou emojis
+- SEM formatação, asteriscos, marcadores ou emojis{regras_roteiro_extra('short')}
 
 Escreva APENAS o roteiro."""
     else:
@@ -269,6 +286,21 @@ Escreva APENAS o roteiro."""
     
     return texto
 
+async def _salvar_edge_com_tempos(texto, voz, output_file):
+    """Mesmo áudio do Edge TTS, guardando o tempo de cada palavra ao lado do mp3."""
+    communicate = edge_tts.Communicate(texto, voz, rate="+0%", pitch="+0Hz", boundary="WordBoundary")
+    palavras = []
+    with open(output_file, 'wb') as f:
+        async for parte in communicate.stream():
+            if parte['type'] == 'audio':
+                f.write(parte['data'])
+            elif parte['type'] == 'WordBoundary':      # unidades de 100 ns
+                ini = parte['offset'] / 1e7
+                palavras.append([parte['text'], ini, ini + parte['duration'] / 1e7])
+    with open(cv_tempos.sidecar(output_file), 'w', encoding='utf-8') as f:
+        json.dump(palavras, f, ensure_ascii=False)
+
+
 async def criar_audio_async(texto, output_file):
     """Cria áudio com Edge TTS (async)"""
     voz = config.get('voz', 'pt-BR-ThalitaMultilingualNeural')
@@ -276,7 +308,10 @@ async def criar_audio_async(texto, output_file):
     for tentativa in range(3):
         try:
             communicate = edge_tts.Communicate(texto, voz, rate="+0%", pitch="+0Hz")
-            await asyncio.wait_for(communicate.save(output_file), timeout=120)
+            if CV.get('ativo'):
+                await asyncio.wait_for(_salvar_edge_com_tempos(texto, voz, output_file), timeout=120)
+            else:
+                await asyncio.wait_for(communicate.save(output_file), timeout=120)
             print(f"✅ Edge TTS")
             return
         except asyncio.TimeoutError:
@@ -383,6 +418,8 @@ def criar_audio(texto, output_file, provedor=None):
     for p in ordem:
         if os.path.exists(output_file):
             os.remove(output_file)   # nunca reaproveitar áudio de execução anterior
+        if os.path.exists(output_file + '.words.json'):
+            os.remove(output_file + '.words.json')
         try:
             if p == 'fish':
                 if not _fish_disponivel():
@@ -1081,6 +1118,61 @@ def criar_video_long_sem_legendas(audio_path, midias_sincronizadas, output_file,
     
     return output_file
     
+def criar_video_com_cenas(audio_path, midias, output_file, duracao, formato, noticia, roteiro):
+    """Montagem nova. Devolve None em qualquer falha, para usar a montagem antiga."""
+    clip = audio_narr = None
+    try:
+        noticia = noticia or {'titulo': roteiro[:80], 'resumo': ''}
+        plano = cv_planejador.planejar(model, noticia, roteiro, CV)
+        clip = cv_montagem.criar_clip(
+            midias, plano, roteiro, duracao, formato, CV, audio=audio_path, assets=ASSETS_DIR,
+            preparar_video=preparar_clip_video, curadoria=USAR_CURACAO)
+        audio_narr = AudioFileClip(audio_path)
+        final = clip.set_audio(_mixar_musica_fundo(audio_narr, duracao, volume=CV['volume_musica']))
+        final.write_videofile(
+            output_file, fps=30 if formato == 'short' else 24, codec='libx264', audio_codec='aac',
+            preset='medium' if formato == 'short' else 'veryfast',
+            bitrate='8000k' if formato == 'short' else '5000k', threads=4)
+        if CV['normalizar_loudness']:
+            cv_montagem.normalizar_loudness(output_file, CV['loudness_lufs'])
+        return output_file
+    except Exception as e:
+        print(f"⚠️ Cenas visuais falharam ({e}) — usando a montagem original")
+        traceback.print_exc()
+        return None
+    finally:
+        for c in (clip, audio_narr):
+            if c is not None:
+                c.close()
+
+
+def construir_clip_noticia_cenas(noticia, roteiro, duracao, audio):
+    """Trecho do vídeo longo com cenas; None = usar o trecho original."""
+    try:
+        a = AudioFileClip(audio)
+        fala = a.duration
+        a.close()
+        itens = montar_midias_para_texto(roteiro, fala)
+        t = 0.0
+        for item in itens:
+            item['inicio'] = t
+            t += item['duracao']
+        if not itens:
+            return None
+        itens[-1]['duracao'] += duracao - t          # cobre a pausa entre notícias
+        plano = cv_planejador.planejar(model, noticia, roteiro, CV)
+        palavras_audio = audio if os.path.exists(cv_tempos.sidecar(audio)) else None
+        cfg = dict(CV)
+        # A narração termina antes do fim do trecho: completa a estimativa de tempos
+        clip = cv_montagem.criar_clip(itens, plano, roteiro, fala, 'long', cfg,
+                                      audio=palavras_audio, assets=ASSETS_DIR)
+        pausa = clip.to_ImageClip(max(fala - 0.05, 0)).set_duration(duracao - fala)
+        return concatenate_videoclips([clip, pausa]).set_duration(duracao)
+    except Exception as e:
+        print(f"  ⚠️ Cenas visuais falharam ({e}) — usando imagens como antes")
+        return None
+
+
 def fazer_upload_youtube(video_path, titulo, descricao, tags, thumbnail_path=None, publish_at=None):
     """Faz upload para YouTube"""
     try:
@@ -1591,6 +1683,8 @@ def main_longo():
                 clip = construir_clip_noticia_video(it['video_usuario'], d)
                 if clip is None:
                     print(f"  ⚠️ Falha no vídeo enviado — usando imagens do repositório")
+            if clip is None and cenas_ativas('long'):
+                clip = construir_clip_noticia_cenas(it['noticia'], it['roteiro'], d, it['audio'])
             if clip is None:
                 print(f"  🖼️ Notícia {n}: imagens do repositório")
                 clip = construir_clip_noticia_imagens(it['roteiro'], d)
@@ -1623,6 +1717,8 @@ def main_longo():
             bitrate='5000k',
             threads=4
         )
+        if cenas_ativas('long') and CV['normalizar_loudness']:
+            cv_montagem.normalizar_loudness(video_path, CV['loudness_lufs'])
         for c in [video_final] + audios + clips_noticia:
             try:
                 c.close()
@@ -1776,10 +1872,15 @@ def main():
     # Montar vídeo
     print("🎥 Montando vídeo...")
     try:
-        if VIDEO_TYPE == 'short':
+        formato = 'short' if VIDEO_TYPE == 'short' else 'long'
+        resultado = None
+        if cenas_ativas(formato):
+            resultado = criar_video_com_cenas(audio_path, midias_sincronizadas, video_path,
+                                              duracao, formato, noticia, roteiro)
+        if not resultado and VIDEO_TYPE == 'short':
             resultado = criar_video_short_sem_legendas(
                 audio_path, midias_sincronizadas, video_path, duracao)
-        else:
+        elif not resultado:
             resultado = criar_video_long_sem_legendas(
                 audio_path, midias_sincronizadas, video_path, duracao)
         
