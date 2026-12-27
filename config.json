@@ -24,7 +24,7 @@
     "normalizar_loudness": true,
     "loudness_lufs": -14,
     "exigir_dado_na_noticia": true,
-    "permitir_dados_seguidos": false,
+    "permitir_dados_seguidos": true,
     "volume_musica": 0.06
   }
 }
