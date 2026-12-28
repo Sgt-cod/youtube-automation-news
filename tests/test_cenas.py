@@ -6,7 +6,7 @@ import unittest
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path[:0] = [RAIZ, os.path.join(RAIZ, 'tests')]
 
-from cenas_visuais import config, estilo, montagem, tempos, validacao  # noqa: E402
+from cenas_visuais import busca_web, config, estilo, fotos, montagem, tempos, validacao  # noqa: E402
 from cenas_visuais.graficos import CenaDados  # noqa: E402
 import dados_exemplo as D  # noqa: E402
 
@@ -25,7 +25,7 @@ class Validacao(unittest.TestCase):
     def test_recusas(self):
         base = D.PLANO_ECONOMIA['cenas'][0]
         for mudanca in ({'dados': {'valor': 9.9}}, {'unidade': 'R$'}, {'unidade': ''},
-                        {'periodo': ''}, {'periodo': 'maio'}, {'fonte': ''}, {'fonte': 'Datafolha'},
+                        {'fonte': ''}, {'fonte': 'Datafolha'},
                         {'texto_narrado': 'frase que não existe'}, {'tipo': 'html'}):
             with self.subTest(mudanca), self.assertRaises(validacao.CenaInvalida):
                 validar({**copy.deepcopy(base), **mudanca})
@@ -62,6 +62,46 @@ class Montagem(unittest.TestCase):
         self.assertEqual(ps[0]['tipo'], 'foto')
         self.assertTrue(any(p['tipo'] == 'dados' for p in ps))
 
+    def test_video_enviado_tambem_recebe_dados(self):
+        self.itens[0].update(midia=('v.mp4', 'video_local'), customizado=True)
+        self.assertTrue(any(p['tipo'] == 'dados' for p in self.montar()))
+
+    def test_nao_repete_foto_em_seguida(self):
+        foto = fotos.fotos_da_pasta(f'{RAIZ}/assets/genericas')[0]
+        usadas = []
+        itens = [{'midia': (foto, 'imagem_local'), 'inicio': 4.0 * i, 'duracao': 4.0} for i in range(5)]
+        ps = montagem.montar_timeline(itens, {'cenas': []}, self.pal, 20.0, self.cfg)
+        montagem._construir(ps, {'cenas': []}, self.pal, estilo.Layout('short'), RAIZ, usadas)
+        self.assertEqual(len(usadas), len(set(usadas)))
+        self.assertAlmostEqual(ps[-1]['fim'], 20.0)
+
+    def test_numero_aparece_sem_periodo_e_sem_gemini(self):
+        noticia = {'titulo': 'EXEMPLO: 40% dos brasileiros não confiam no STF', 'resumo': '',
+                   'link': 'https://g1.globo.com/x'}
+        roteiro = 'Pesquisa acende alerta. Segundo o levantamento, 40% dos brasileiros não confiam no STF.'
+        autos = validacao.cenas_automaticas(noticia, roteiro, [])
+        self.assertEqual(autos[0]['dados']['valor'], 40)
+        self.assertTrue(autos[0]['periodo'].startswith('Noticiado em'))
+        self.assertEqual(validacao.cenas_automaticas(noticia, 'Foram 77% dos votos.', []), [])
+
+    def test_busca_web_recusa_homonimo(self):
+        noticia = {'titulo': 'EXEMPLO: Maria Teste, jogadora de futebol de areia', 'resumo': ''}
+
+        class R:
+            def __init__(self, d): self.d, self.content = d, b''
+            def json(self): return self.d
+            def raise_for_status(self): pass
+
+        def http(url, **kw):
+            p = kw.get('params', {})
+            if 'wikipedia' in url:
+                return R({'query': {'pages': {'1': {'title': 'Maria Teste', 'pageimage': 'x.jpg',
+                                                    'extract': 'Pintora do século XIX.'}}}})
+            return R({})
+        pessoa = {'nome': 'Maria Teste', 'contexto': ['futebol de areia']}
+        self.assertTrue(busca_web.pessoa_valida(pessoa, noticia))
+        self.assertEqual(busca_web.buscar(pessoa, '/tmp', http), [])
+
     def test_midia_do_usuario_e_protegida(self):
         self.itens[0]['customizado'] = True
         self.assertFalse(any(p['tipo'] == 'dados' for p in self.montar()))
@@ -72,7 +112,7 @@ class Montagem(unittest.TestCase):
         item = {'midia': (foto, 'imagem_local')}
         ruim = {'tipo': 'numero', 'titulo': 'x', 'fonte': 'x', 'dados': {}}
         ps = [{'ini': 0, 'fim': 3, 'tipo': 'dados', 'cena': ruim, 'pico': 1, 'item': item}]
-        montagem._construir(ps, {'cenas': []}, self.pal, estilo.Layout('short'), RAIZ, False)
+        montagem._construir(ps, {'cenas': []}, self.pal, estilo.Layout('short'), RAIZ)
         self.assertEqual(ps[0]['tipo'], 'foto')
         self.assertIsNotNone(ps[0]['quadro'])
 
