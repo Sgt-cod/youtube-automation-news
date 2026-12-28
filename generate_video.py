@@ -22,7 +22,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 # Camada de cenas visuais (opcional; desligada por padrão no config.json)
 try:
     import cenas_visuais
-    from cenas_visuais import montagem as cv_montagem, planejador as cv_planejador, tempos as cv_tempos
+    from cenas_visuais import (busca_web as cv_busca, montagem as cv_montagem,
+                               planejador as cv_planejador, tempos as cv_tempos)
     CV = cenas_visuais.carregar()
 except Exception as e:
     print(f"⚠️ cenas_visuais indisponível: {e}")
@@ -668,7 +669,7 @@ def buscar_midias_final(keywords, quantidade=1):
     
     return midias
 
-def analisar_roteiro_e_buscar_midias(roteiro, duracao_audio):
+def analisar_roteiro_e_buscar_midias(roteiro, duracao_audio, noticia=None):
     """Analisa roteiro e busca mídias sincronizadas COM CURADORIA"""
     print("📋 Analisando roteiro...")
     
@@ -713,6 +714,10 @@ def analisar_roteiro_e_buscar_midias(roteiro, duracao_audio):
     
     print(f"\n✅ Total: {len(midias_sincronizadas)}/{len(segmentos_com_tempo)}")
     
+    # Pessoa sem pasta: tenta foto livre na web ANTES da curadoria, para você conferir
+    if cenas_ativas('short') and CV.get('buscar_fotos_web') and noticia:
+        cv_busca.aplicar(midias_sincronizadas, noticia, model, ASSETS_DIR)
+
     # CURADORIA
     if USAR_CURACAO:
         print("\n" + "="*60)
@@ -1126,7 +1131,7 @@ def criar_video_com_cenas(audio_path, midias, output_file, duracao, formato, not
         plano = cv_planejador.planejar(model, noticia, roteiro, CV)
         clip = cv_montagem.criar_clip(
             midias, plano, roteiro, duracao, formato, CV, audio=audio_path, assets=ASSETS_DIR,
-            preparar_video=preparar_clip_video, curadoria=USAR_CURACAO)
+            preparar_video=preparar_clip_video)
         audio_narr = AudioFileClip(audio_path)
         final = clip.set_audio(_mixar_musica_fundo(audio_narr, duracao, volume=CV['volume_musica']))
         final.write_videofile(
@@ -1146,13 +1151,21 @@ def criar_video_com_cenas(audio_path, midias, output_file, duracao, formato, not
                 c.close()
 
 
-def construir_clip_noticia_cenas(noticia, roteiro, duracao, audio):
+CV_FOTOS_USADAS = []      # evita repetir foto entre notícias do mesmo vídeo
+
+
+def construir_clip_noticia_cenas(noticia, roteiro, duracao, audio, video_usuario=None):
     """Trecho do vídeo longo com cenas; None = usar o trecho original."""
     try:
         a = AudioFileClip(audio)
         fala = a.duration
         a.close()
-        itens = montar_midias_para_texto(roteiro, fala)
+        if video_usuario:
+            itens = [{'midia': (video_usuario, 'video_local'), 'duracao': fala}]
+        else:
+            itens = montar_midias_para_texto(roteiro, fala)
+            if CV.get('buscar_fotos_web'):
+                cv_busca.aplicar(itens, noticia, model, ASSETS_DIR)
         t = 0.0
         for item in itens:
             item['inicio'] = t
@@ -1165,7 +1178,8 @@ def construir_clip_noticia_cenas(noticia, roteiro, duracao, audio):
         cfg = dict(CV)
         # A narração termina antes do fim do trecho: completa a estimativa de tempos
         clip = cv_montagem.criar_clip(itens, plano, roteiro, fala, 'long', cfg,
-                                      audio=palavras_audio, assets=ASSETS_DIR)
+                                      audio=palavras_audio, assets=ASSETS_DIR,
+                                      preparar_video=preparar_clip_video, usadas=CV_FOTOS_USADAS)
         pausa = clip.to_ImageClip(max(fala - 0.05, 0)).set_duration(duracao - fala)
         return concatenate_videoclips([clip, pausa]).set_duration(duracao)
     except Exception as e:
@@ -1678,7 +1692,11 @@ def main_longo():
         for n, it in enumerate(itens, 1):
             d = it['duracao_clip']
             clip = None
-            if it['video_usuario']:
+            if it['video_usuario'] and cenas_ativas('long'):
+                print(f"  🎬 Notícia {n}: vídeo enviado + legendas e dados")
+                clip = construir_clip_noticia_cenas(it['noticia'], it['roteiro'], d, it['audio'],
+                                                    video_usuario=it['video_usuario'])
+            if clip is None and it['video_usuario']:
                 print(f"  🎬 Notícia {n}: vídeo enviado por você")
                 clip = construir_clip_noticia_video(it['video_usuario'], d)
                 if clip is None:
@@ -1845,7 +1863,7 @@ def main():
     print(f"⏱️ {duracao:.1f}s")
     
     # Buscar mídias
-    midias_sincronizadas = analisar_roteiro_e_buscar_midias(roteiro, duracao)
+    midias_sincronizadas = analisar_roteiro_e_buscar_midias(roteiro, duracao, noticia)
     
     # Complementar se necessário
     if len(midias_sincronizadas) < 3:
