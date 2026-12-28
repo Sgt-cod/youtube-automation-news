@@ -10,6 +10,7 @@ MARINHO_CLARO = (34, 60, 112)
 BRANCO = (255, 255, 255)
 CINZA = (176, 190, 214)
 AMARELO = (255, 204, 40)
+CREDITOS = {}      # caminho de foto da web -> crédito exibido na tela
 
 _FONTES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'assets', 'fonts')
 
@@ -21,15 +22,17 @@ class Layout:
         self.formato = formato
         if formato == 'short':
             self.W, self.H, self.fps = 1080, 1920, 30
-            self.area = (80, 250, 930, 1250)
-            self.rodape_y = 1300
-            self.legenda_y = 1420
+            self.area = (80, 250, 930, 1050)
+            self.rodape_y = 1070
+            self.legenda_y = 1150     # pouco abaixo do centro
+            self.foto_y = 1420        # nome/destaque ficam sob a legenda
             self.u = 1.0
         else:
             self.W, self.H, self.fps = 1920, 1080, 24
             self.area = (160, 90, 1760, 680)
             self.rodape_y = 695
             self.legenda_y = 752      # acima do card (que começa em ~y=840)
+            self.foto_y = 680
             self.u = 0.82
 
     def px(self, v):

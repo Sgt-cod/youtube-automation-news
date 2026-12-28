@@ -2,7 +2,7 @@
 import json
 import re
 
-from .validacao import validar_plano, veiculo
+from .validacao import cenas_automaticas, validar_plano, veiculo
 
 REGRAS_ROTEIRO = """
 - A PRIMEIRA frase é um gancho direto, com no máximo 12 palavras, sem clickbait
@@ -67,5 +67,8 @@ def planejar(modelo, noticia, roteiro, cfg):
         print(f"⚠️ Plano de cenas indisponível ({type(e).__name__}) — usando fotos")
         bruto = {}
     plano = validar_plano(bruto, noticia, roteiro, cfg['exigir_dado_na_noticia'])
-    print(f"🎞️ Cenas válidas: {len(plano['cenas'])}")
+    autos = cenas_automaticas(noticia, roteiro, plano['cenas'], cfg['exigir_dado_na_noticia'])
+    plano['cenas'] += autos
+    dados = [c['tipo'] for c in plano['cenas'] if c['tipo'] != 'foto']
+    print(f"🎞️ Cenas de dados: {len(dados)} ({len(autos)} automáticas) {dados}")
     return plano

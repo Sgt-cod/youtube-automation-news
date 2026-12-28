@@ -12,6 +12,8 @@ PADRAO = {
     'exigir_dado_na_noticia': True,   # número precisa estar no título/resumo do RSS
     'permitir_dados_seguidos': False,
     'volume_musica': 0.06,
+    'dados_sobre_video_enviado': True,
+    'buscar_fotos_web': True,         # Wikipedia/Wikimedia Commons (licença livre)
 }
 
 

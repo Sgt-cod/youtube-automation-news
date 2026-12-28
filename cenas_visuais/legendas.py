@@ -24,7 +24,7 @@ def desenhar(img, lay, blocos, t):
     if not bloco:
         return
     d = ImageDraw.Draw(img, 'RGBA')
-    tam = lay.px(58)
+    tam = lay.px(68)
     largura = lay.larg if lay.formato == 'short' else 1400
     while tam > 30 and d.textlength(' '.join(p[0] for p in bloco), font=E.fonte(tam)) > largura:
         tam -= 3

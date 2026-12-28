@@ -38,7 +38,7 @@ def _janelas_dados(plano, palavras, duracao, protegidos, cfg):
         if fim - ini < 2.0 or any(ini < b and fim > a for a, b in protegidos):
             continue
         anterior = aceitas[-1][3]['tipo'] if aceitas else None
-        if cena['tipo'] == anterior:
+        if cena['tipo'] == anterior and ini - aceitas[-1][1] < 4.0:
             continue
         aceitas.append((ini, fim, min(pico, fim - ini - 0.5), cena))
     return aceitas
@@ -64,9 +64,11 @@ def montar_timeline(itens, plano, palavras, duracao, cfg):
                 atual = it
         return atual
 
-    # Mídia enviada por você na curadoria nunca é coberta por cena de dados
+    # Foto enviada por você nunca é coberta. Vídeo enviado recebe cenas de dados
+    # intercaladas, a menos que dados_sobre_video_enviado seja false.
     protegidos = [(a, b) for a, b, it in faixas
-                  if it.get('customizado') or it['midia'][1] == 'video_local']
+                  if (it.get('customizado') and it['midia'][1] != 'video_local')
+                  or (it['midia'][1] == 'video_local' and not cfg['dados_sobre_video_enviado'])]
     dados = _janelas_dados(plano, palavras, duracao, protegidos, cfg)
 
     cortes = {0.0, duracao}
@@ -113,41 +115,60 @@ def _cena_foto_info(plano, palavras, ini, fim):
     return None
 
 
-def _construir(planos, plano, palavras, lay, assets, usar_alternativas):
+def _escolher_foto(item, info, usadas, assets):
+    """Foto ainda não vista no vídeo; None se a pasta esgotou."""
+    caminho = item['midia'][0]
+    if caminho not in usadas:
+        return caminho
+    if item.get('customizado'):
+        return None
+    for pool in (F.fotos_da_entidade(info.get('entidade'), assets),
+                 F.fotos_da_pasta(os.path.dirname(caminho))):
+        novas = [o for o in pool if o not in usadas]
+        if novas:
+            return random.choice(novas)
+    return None
+
+
+def _construir(planos, plano, palavras, lay, assets, usadas=None):
     """Cria o renderizador de cada plano; qualquer falha cai para a foto atual."""
+    usadas = [] if usadas is None else usadas      # ordem de exibição no vídeo inteiro
     ultimo_mov = None
     nomeados, destacadas = set(), set()
-    anterior = None
-    for i, p in enumerate(planos):
+    saida = []
+    for p in planos:
         caminho, tipo = p['item']['midia']
-        dur = p['fim'] - p['ini']
         p['quadro'] = None
         p['reserva'] = caminho if tipo != 'video_local' else None
         if p['tipo'] == 'dados':
             try:
-                fundo = caminho if tipo != 'video_local' else None
-                cena = CenaDados(p['cena'], lay, p['pico'], fundo)
+                cena = CenaDados(p['cena'], lay, p['pico'], p['reserva'])
                 cena.quadro(0)               # ensaio: falha aqui não derruba o vídeo
-                cena.quadro(dur)
+                cena.quadro(p['fim'] - p['ini'])
                 p['quadro'] = cena.quadro
+                saida.append(p)
                 continue
             except Exception as e:
                 print(f"  ↩️ Cena {p['cena']['tipo']} falhou ({e}) — usando foto")
                 p['tipo'] = 'video' if tipo == 'video_local' else 'foto'
         if p['tipo'] == 'video':
+            saida.append(p)
             continue
         info = _cena_foto_info(plano, palavras, p['ini'], p['fim']) or {'dados': {}}
-        foto = caminho
-        # Variação dentro da mesma pasta, só para mídia automática
-        if usar_alternativas and p.get('sub') and not p['item'].get('customizado'):
-            pasta = os.path.dirname(caminho)
-            opcoes = F.fotos_da_entidade(info.get('entidade'), assets) or F.fotos_da_pasta(pasta)
-            opcoes = [o for o in opcoes if o != anterior]
-            if opcoes:
-                foto = random.choice(opcoes)
-        anterior = foto
+        foto = _escolher_foto(p['item'], info, usadas, assets)
+        if foto is None:
+            ant = saida[-1] if saida else None
+            # Sem foto nova: prolonga a anterior em vez de repeti-la em seguida
+            if ant and ant['tipo'] == 'foto' and p['fim'] - ant['ini'] <= 8.0:
+                ant['fim'] = p['fim']
+                ant['obj'].dur = ant['fim'] - ant['ini']
+                continue
+            vistas = [u for u in usadas if os.path.dirname(u) == os.path.dirname(caminho)]
+            ultima = usadas[-1] if usadas else None
+            opcoes = [u for u in dict.fromkeys(vistas) if u != ultima]
+            foto = opcoes[0] if opcoes and not p['item'].get('customizado') else caminho
         mov = random.choice([m for m in F.MOVIMENTOS if m != ultimo_mov])
-        if i == 0:
+        if not saida:
             mov = 'punch'
         ultimo_mov = mov
         dd = info['dados']
@@ -156,28 +177,32 @@ def _construir(planos, plano, palavras, lay, assets, usar_alternativas):
         destaque = dd.get('destaque', '')
         destaque = '' if destaque in destacadas else str(destaque)[:30]
         destacadas.add(destaque)
-        kw = dict(destaque=destaque, nome=str(nome)[:40], cargo=str(dd.get('cargo', ''))[:50] if nome else '',
-                  gancho=plano.get('gancho', '') if i == 0 else '')
+        kw = dict(destaque=destaque, nome=str(nome)[:40],
+                  cargo=str(dd.get('cargo', ''))[:50] if nome else '',
+                  gancho=plano.get('gancho', '') if not saida else '')
         for tentativa in (foto, caminho):
             try:
-                cena = F.Foto(tentativa, lay, mov, dur, **kw)
+                cena = F.Foto(tentativa, lay, mov, p['fim'] - p['ini'], **kw)
                 cena.quadro(0)
-                p['quadro'] = cena.quadro
+                p['obj'], p['quadro'] = cena, cena.quadro
+                usadas.append(tentativa)
                 break
             except Exception as e:
                 print(f"  ⚠️ Foto ignorada ({os.path.basename(str(tentativa))}: {e})")
+        saida.append(p)
+    planos[:] = saida
     return planos
 
 
 def criar_clip(itens, plano, roteiro, duracao, formato, cfg, audio=None, assets='assets',
-               preparar_video=None, curadoria=False):
+               preparar_video=None, usadas=None):
     """VideoClip mudo com toda a camada visual."""
     from moviepy.editor import VideoClip
 
     lay = E.Layout(formato)
     palavras = tempos.palavras_com_tempo(roteiro, duracao, audio)
     planos = montar_timeline(itens, plano, palavras, duracao, cfg)
-    _construir(planos, plano, palavras, lay, assets, usar_alternativas=not curadoria)
+    _construir(planos, plano, palavras, lay, assets, usadas)
     for p in planos:
         if p['tipo'] == 'video' and preparar_video:
             v = preparar_video(p['item']['midia'][0], p['item']['duracao'], formato)

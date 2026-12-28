@@ -1,6 +1,7 @@
 """Valida o JSON de cenas. Regra de ouro: o que não está na notícia não vai para a tela."""
 import re
 import unicodedata
+from datetime import date
 from urllib.parse import urlparse
 
 from . import mapa as M
@@ -130,10 +131,11 @@ def validar_cena(cena, noticia, roteiro, exigir_na_noticia=True):
     c['status'] = 'alegado' if c['status'] == 'alegado' or ALEGACAO.search(norm(narrado)) else 'confirmado'
     achados = numeros(base)
     unidade = c['unidade']
-    if tipo in COM_UNIDADE | {'votacao'}:
+    try:
         _palavras_no_texto(_str(c['periodo'], 'periodo', 50), base, 'periodo')
-    elif c['periodo']:
-        _palavras_no_texto(c['periodo'], base, 'periodo')
+    except CenaInvalida:
+        # Período ausente na notícia: não inventa; mostra a data de referência da notícia
+        c['periodo'] = f'Noticiado em {date.today():%d/%m/%Y}' if tipo in COM_UNIDADE | {'votacao'} else ''
     if tipo in COM_UNIDADE:
         _str(unidade, 'unidade', 30)
 
@@ -223,3 +225,35 @@ def validar_plano(plano, noticia, roteiro, exigir_na_noticia=True):
         except Exception as e:
             print(f"  ↩️ Cena {i + 1} descartada ({e}) — mantendo foto")
     return saida
+
+
+def cenas_automaticas(noticia, roteiro, existentes, exigir_na_noticia=True):
+    """Garante o número na tela mesmo se o Gemini não planejar (só % e R$/US$)."""
+    fonte = veiculo(noticia.get('link'))
+    if not fonte:
+        return []
+    cobertas = [norm(c['texto_narrado']) for c in existentes if c['tipo'] != 'foto']
+    novas = []
+    for frase in re.split(r'(?<=[.!?])\s+', roteiro):
+        f = norm(frase)
+        if any(c in f or f in c for c in cobertas):
+            continue
+        m = re.search(r'(r\$|us\$)?\s*(\d{1,3}(?:\.\d{3})+|\d+)(,\d+)?'
+                      r'(\s*(%|por cento)|\s*(mil|milhao|milhoes|bilhao|bilhoes|trilhao|trilhoes))?', f)
+        if not m or not (m.group(1) or m.group(5)):
+            continue
+        valor = float(m.group(2).replace('.', '') + (m.group(3) or '').replace(',', '.'))
+        escala = {'milhao': 'milhões', 'bilhao': 'bilhões', 'trilhao': 'trilhões'}.get(
+            m.group(6), {'milhoes': 'milhões', 'bilhoes': 'bilhões', 'trilhoes': 'trilhões'}.get(
+                m.group(6), m.group(6) or ''))
+        unidade = '%' if m.group(5) else f"{m.group(1).upper()} {escala}".strip()
+        contexto = frase.strip() if len(frase) <= 110 else frase[:107].rsplit(' ', 1)[0] + '…'
+        try:
+            novas.append(validar_cena({
+                'tipo': 'numero', 'texto_narrado': frase.strip(), 'titulo': 'Em números',
+                'dados': {'valor': int(valor) if valor.is_integer() else valor, 'contexto': contexto},
+                'unidade': unidade, 'fonte': fonte, 'duracao_alvo': 4,
+            }, noticia, roteiro, exigir_na_noticia))
+        except CenaInvalida as e:
+            print(f"  ↩️ Número não exibido ({e})")
+    return novas

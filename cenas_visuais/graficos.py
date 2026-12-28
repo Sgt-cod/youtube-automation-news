@@ -25,7 +25,10 @@ def com_unidade(v, unidade, casas):
         return f'{n}%', ''
     for moeda in ('R$', 'US$', '€'):
         if u.startswith(moeda):
-            return f'{moeda} {n}', u[len(moeda):].strip()
+            resto = u[len(moeda):].strip()
+            if abs(v) < 2:
+                resto = resto.replace('lhões', 'lhão')
+            return f'{moeda} {n}', resto
     return n, u
 
 
@@ -34,14 +37,19 @@ def _numero(img, d, lay, c, p, y):
     casas = casas_de(v)
     grande, resto = com_unidade(v * E.suave(p), c['unidade'], casas)
     final, _ = com_unidade(v, c['unidade'], casas)
-    _, f = E.ajustar(d, final, lay.larg - 40, lay.px(260), 1)
-    cy = y + (lay.area[3] - y) // 2 - int(f.size * 0.75)
+    teto = lay.px(190 if c['dados'].get('contexto') else 260)
+    _, f = E.ajustar(d, final, lay.larg - 40, teto, 1)
+    sobra = lay.px(170) if c['dados'].get('contexto') else 0
+    cy = y + (lay.area[3] - sobra - y) // 2 - int(f.size * 0.75)
     d.text((lay.cx, cy), grande, font=f, fill=E.BRANCO, anchor='ma')
     cy += int(f.size * 1.25)
     d.rectangle([lay.cx - lay.px(200) * E.suave(p), cy, lay.cx + lay.px(200) * E.suave(p),
                  cy + 12], fill=E.VERMELHO)
     if resto:
-        E.texto_centro(d, lay.cx, cy + 36, resto, lay.larg, lay.px(60), E.CINZA)
+        cy = E.texto_centro(d, lay.cx, cy + 36, resto, lay.larg, lay.px(60), E.CINZA)
+    if c['dados'].get('contexto'):
+        E.texto_centro(d, lay.cx, cy + 36, c['dados']['contexto'], lay.larg, lay.px(48),
+                       E.BRANCO, 3, 'SemiBold')
 
 
 def _linha(img, d, lay, c, p, y):
@@ -107,6 +115,16 @@ def _barras(img, d, lay, c, p, y):
 def _cartao(d, lay, caixa, rotulo, valor, unidade, casas, cor):
     x0, y0, x1, y1 = caixa
     d.rounded_rectangle(caixa, 24, fill=cor + (245,))
+    if y1 - y0 < 260:                      # cartão baixo: rótulo à esquerda, valor à direita
+        meio = x0 + int((x1 - x0) * 0.44)
+        linhas, f = E.ajustar(d, rotulo, meio - x0 - 40, lay.px(46), 2, 'SemiBold', 24)
+        for i, l in enumerate(linhas):
+            d.text((x0 + 28, (y0 + y1) / 2 + (i - (len(linhas) - 1) / 2) * f.size * 1.2), l,
+                   font=f, fill=E.BRANCO, anchor='lm')
+        texto = ' '.join(filter(None, com_unidade(valor, unidade, casas)))
+        _, f = E.ajustar(d, texto, x1 - meio - 30, min(lay.px(90), int((y1 - y0) * 0.6)), 1)
+        d.text((x1 - 28, (y0 + y1) / 2), texto, font=f, fill=E.BRANCO, anchor='rm')
+        return
     cx = (x0 + x1) // 2
     E.texto_centro(d, cx, y0 + (y1 - y0) * 0.08, rotulo, x1 - x0 - 30, lay.px(48), E.BRANCO, 2, 'SemiBold')
     grande, resto = com_unidade(valor, unidade, casas)
@@ -206,6 +224,11 @@ def _votacao(img, d, lay, c, p, y):
     for caixa, (rot, v, cor) in zip(caixas, linhas):
         x0, y0, x1, y1 = caixa
         d.rounded_rectangle([x0, y0, x1, y1], 24, fill=cor + (240,))
+        if y1 - y0 < 220:                  # três linhas no Short: rótulo ao lado do número
+            d.text((x0 + 30, (y0 + y1) / 2), rot, font=E.fonte(lay.px(46)), fill=E.BRANCO, anchor='lm')
+            d.text((x1 - 30, (y0 + y1) / 2), str(int(round(v * k))),
+                   font=E.fonte(min(lay.px(100), int((y1 - y0) * 0.65))), fill=E.BRANCO, anchor='rm')
+            continue
         E.texto_centro(d, (x0 + x1) // 2, y0 + 16, rot, x1 - x0 - 20, lay.px(46), max_linhas=1)
         d.text(((x0 + x1) // 2, y0 + (y1 - y0) * 0.62), str(int(round(v * k))),
                font=E.fonte(min(lay.px(170), int((y1 - y0) * 0.6))), fill=E.BRANCO, anchor='mm')
